@@ -27,9 +27,10 @@ speed table live in `localStorage` and predictions work with no account.
   appear when you tap RUN — the whole START-to-RUN path is a few taps,
   well inside the 35-second betting timer (shown on every step). There
   is no odds step: odds only track how people bet, so they do not feed
-  the prediction. Under the result, **feedback** asks "Was this
-  prediction right?" — Correct saves the race with the HIGH pick as
-  winner, Wrong asks which vehicle actually won and saves that. The
+  the prediction. Under the result, **feedback** asks "Which pick won?" with three
+  buttons — **HIGH won**, **MID won**, **JACKPOT won**. Tapping one
+  saves the race with that pick as the winner, so the model learns
+  from the actual result. The
   last run stays on screen (even across reloads) so feedback can be
   given after the race finishes. A 35-second betting timer is included
   as a visual aid.
