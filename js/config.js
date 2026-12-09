@@ -16,9 +16,13 @@ var LRP_CONFIG = {
 
   // Recency weighting for history: exponential decay over saved races.
   // The newest race has weight 1.0; the weight halves every
-  // HISTORY_HALF_LIFE_RACES races (default 50). Applies to the win-rate
-  // history blend and to the Unknown-box track probabilities.
-  HISTORY_HALF_LIFE_RACES: 50,
+  // HISTORY_HALF_LIFE_RACES races. Applies to the win-rate history
+  // blend and to the Unknown-box track probabilities.
+  // lrp-v25 (9 Dec 2026, user's approval): 50 -> 25, so recent races
+  // count more. Walk-forward replay on the owner's 859 classified
+  // saved races: HIGH 50.6% -> 51.3%; untouched last-200 holdout:
+  // HIGH 52.5% -> 53.5%. Speed weight stays 0.8.
+  HISTORY_HALF_LIFE_RACES: 25,
 
   // Segment length weights: how much of a race each segment covers.
   // Derived from full-track races 21-29 (see README): the first segment
@@ -47,7 +51,6 @@ var LRP_CONFIG = {
   // must ALSO have profiles.is_admin = true (set it in the Supabase SQL
   // editor). See sql/schema.sql and README.md.
   ADMIN_EMAILS: [
-    "ahantaha16@gmail.com",
     "ahsantaha16@gmail.com"
   ],
 

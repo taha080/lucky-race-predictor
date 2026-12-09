@@ -62,8 +62,8 @@ var histDesert = [
 ];
 
 // --- (a) Version + weight constants ---
-check('v24 (a) APP_VERSION is v24 and speed weight is 0.8', function () {
-  return app.APP_VERSION === 'v24' && app.V22_SPEED_WEIGHT === 0.8;
+check('v24 (a) APP_VERSION is v25 and speed weight is 0.8', function () {
+  return app.APP_VERSION === 'v25' && app.V22_SPEED_WEIGHT === 0.8;
 }());
 
 // --- (b) Desert case at the new default: Stock Car still FIRST ---

@@ -84,7 +84,7 @@
 /* Running version, shown on screen (header badge) so the user can see
    at a glance which deploy he is on — a cached old version is visible
    instead of silent. Bump on every deploy. */
-var APP_VERSION = 'v24';
+var APP_VERSION = 'v25';
 
 /* ---------------- Static game data (from the game screenshots) ------------ */
 
@@ -394,9 +394,10 @@ function clearAuthHash() {
 
 /* Recency weighting for history: exponential decay over saved races.
    The half-life (in races) is editable in js/config.js as
-   HISTORY_HALF_LIFE_RACES (default 50). Age is the race's index in the
-   newest-first list: 0 = newest race (weight 1.0), age == half-life
-   gives weight 0.5. Invalid or missing config falls back to 50. */
+   HISTORY_HALF_LIFE_RACES (25 since lrp-v25; was 50). Age is the
+   race's index in the newest-first list: 0 = newest race (weight
+   1.0), age == half-life gives weight 0.5. Invalid or missing config
+   falls back to 50. */
 function historyHalfLife() {
   var h = CONFIG && CONFIG.HISTORY_HALF_LIFE_RACES;
   if (typeof h === 'number' && isFinite(h) && h > 0) return h;
@@ -1096,6 +1097,13 @@ async function syncRacesFromCloud() {
     return true;
   } catch (e) { console.warn('Race sync failed:', e); return false; }
 }
+
+/* True when races live on the server (signed in with Supabase loaded).
+   In cloud mode a failed insert/update/delete must be reported as a
+   failure — the cloud is the source of truth, so a local-only change
+   would silently vanish on the next sync. In demo mode (no account)
+   local saving IS the real save. (lrp-v25) */
+function cloudMode() { return !!(sb && currentUser); }
 
 async function cloudInsertRace(race) {
   if (!sb || !currentUser) return null;
@@ -2638,14 +2646,21 @@ async function saveFeedbackRace(winner) {
   /* A rejected cloud insert used to leave the box stuck on 'Saving…'
      forever (feedbackSaved never set, buttons hidden, no retry). Now a
      failure clears the answer so the user can tap again — the race is
-     only kept once the save actually lands. A null result (demo mode /
-     offline cache) still saves locally, as before. */
+     only kept once the save actually lands. lrp-v25: a null result in
+     cloud mode is also a failure (server rejected it) and is reported
+     the same way, instead of showing 'Race saved' for a race that
+     would vanish on the next sync. Demo mode still saves locally. */
   var saved = null;
   try {
     saved = await cloudInsertRace(race);
   } catch (e) {
     console.warn('Cloud insert failed:', e && e.message ? e.message : e);
     toast('Could not reach the server — check connection and tap again.');
+    wizard.feedback = null; wizard.feedbackSaving = false; saveWizard(); renderFeedback();
+    return;
+  }
+  if (!saved && cloudMode()) {
+    toast('Could not save to server — check connection and tap again.');
     wizard.feedback = null; wizard.feedbackSaving = false; saveWizard(); renderFeedback();
     return;
   }
@@ -3082,7 +3097,12 @@ function resetLogForm() {
   renderLogForm();
 }
 
+/* lrp-v25: in-flight guard — on a slow network a double tap used to run
+   saveRace twice and insert the same race two times. While one save is
+   running, further taps only toast 'Saving…'. */
+var saveRaceInFlight = false;
 async function saveRace() {
+  if (saveRaceInFlight) { toast('Saving… please wait.'); return; }
   if (!appAccess().ok) { toast('Premium required to use this app.'); return; }
   if (logForm.vehicles.length !== 3) { toast('Pick 3 vehicles first.'); return; }
   if (!logForm.winner) { toast('Pick the winner.'); return; }
@@ -3102,19 +3122,48 @@ async function saveRace() {
     created_at: new Date().toISOString()
   };
 
-  if (logForm.editId) {
-    if (isDuplicateRace(race, races, logForm.editId)) { toast('This race is already saved.'); return; }
-    var idx = races.findIndex(function (r) { return String(r.id) === String(logForm.editId); });
-    if (idx !== -1) races[idx] = race;
-    await cloudUpdateRace(race);
-    toast('Race updated.');
-  } else {
-    if (isDuplicateRace(race, races)) { toast('This race is already saved.'); return; }
-    var saved = await cloudInsertRace(race);
-    if (saved) { race.id = saved.id; race.created_at = saved.created_at || race.created_at; }
-    races.unshift(race);
-    toast('Race saved. Model updated.');
+  /* lrp-v25: cloud failures are reported honestly. In cloud mode a
+     failed insert/update does NOT show a success toast and does NOT
+     keep the local-only change (it would vanish on the next sync);
+     the form stays filled so the user can tap Save again. */
+  var saveDone = false;
+  saveRaceInFlight = true;
+  try {
+    if (logForm.editId) {
+      if (isDuplicateRace(race, races, logForm.editId)) { toast('This race is already saved.'); saveDone = true; }
+      else {
+        var idx = races.findIndex(function (r) { return String(r.id) === String(logForm.editId); });
+        var previous = idx !== -1 ? races[idx] : null;
+        if (idx !== -1) races[idx] = race;
+        var updated = false;
+        try { updated = await cloudUpdateRace(race); } catch (e) { updated = false; }
+        if (!updated && cloudMode()) {
+          if (idx !== -1) races[idx] = previous;
+          toast('Could not save to server — check connection and tap again.');
+        } else {
+          toast('Race updated.');
+          saveDone = true;
+        }
+      }
+    } else {
+      if (isDuplicateRace(race, races)) { toast('This race is already saved.'); saveDone = true; }
+      else {
+        var saved = null;
+        try { saved = await cloudInsertRace(race); } catch (e) { saved = null; }
+        if (!saved && cloudMode()) {
+          toast('Could not save to server — check connection and tap again.');
+        } else {
+          if (saved) { race.id = saved.id; race.created_at = saved.created_at || race.created_at; }
+          races.unshift(race);
+          toast('Race saved. Model updated.');
+          saveDone = true;
+        }
+      }
+    }
+  } finally {
+    saveRaceInFlight = false;
   }
+  if (!saveDone) return;
   saveLocalRaces();
   resetLogForm();
   renderRaceList();
@@ -3161,9 +3210,22 @@ function renderRaceList() {
     });
     var delBtn = el('button', 'btn btn-ghost', 'Delete');
     delBtn.addEventListener('click', async function () {
+      /* lrp-v25: if the cloud delete fails, restore the race and say
+         so — it would otherwise reappear on the next sync after a
+         'Race deleted.' toast. */
+      var delIdx = races.findIndex(function (x) { return String(x.id) === String(r.id); });
       races = races.filter(function (x) { return String(x.id) !== String(r.id); });
       saveLocalRaces();
-      await cloudDeleteRace(r.id);
+      var deleted = false;
+      try { deleted = await cloudDeleteRace(r.id); } catch (e) { deleted = false; }
+      if (!deleted && cloudMode()) {
+        if (delIdx !== -1) races.splice(Math.min(delIdx, races.length), 0, r);
+        saveLocalRaces();
+        renderRaceList();
+        renderPrediction();
+        toast('Could not delete on server — check connection and try again.');
+        return;
+      }
       renderRaceList();
       renderPrediction();
       toast('Race deleted.');
@@ -3372,7 +3434,7 @@ async function importCsv(file) {
   var header = parseCsvLine(lines[0]).map(function (h) { return h.trim().toLowerCase(); });
   var idx = {};
   header.forEach(function (h, i) { idx[h] = i; });
-  var added = 0, skipped = 0;
+  var added = 0, skipped = 0, cloudFailed = 0;
   for (var li = 1; li < lines.length; li++) {
     var c = parseCsvLine(lines[li]);
     var vehicles = (c[idx.vehicles] || '').split('|').map(function (s) { return resolveVehicleName(s); }).filter(Boolean);
@@ -3410,7 +3472,12 @@ async function importCsv(file) {
         });
       }
     } catch (e) { race.odds = {}; }
-    var saved = await cloudInsertRace(race);
+    /* lrp-v25: rows the server rejects are not counted as imported
+       and are not kept locally (they would vanish on the next sync);
+       the final toast reports how many failed. */
+    var saved = null;
+    try { saved = await cloudInsertRace(race); } catch (e) { saved = null; }
+    if (!saved && cloudMode()) { cloudFailed += 1; continue; }
     if (saved) { race.id = saved.id; race.created_at = saved.created_at || race.created_at; }
     races.unshift(race);
     added += 1;
@@ -3419,7 +3486,8 @@ async function importCsv(file) {
   renderRaceList();
   renderStats();
   renderPrediction();
-  toast('Imported ' + added + ' races' + (skipped ? ' (' + skipped + ' skipped)' : '') + '.');
+  toast('Imported ' + added + ' races' + (skipped ? ' (' + skipped + ' skipped)' : '') +
+    (cloudFailed ? ' (' + cloudFailed + ' failed to save to server)' : '') + '.');
 }
 
 /* ============================================================================
