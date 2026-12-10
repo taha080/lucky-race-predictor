@@ -77,6 +77,14 @@
      in scripts/test-lrp-v22.js.
      Deploy note (24 Nov): Pages run #84 failed on a GitHub-side artifact
      error — this line re-triggers a fresh deploy; no ranking change.
+   - HISTORY NOTE (lrp-v26 — the user's approval, 10 Dec 2026): display
+     only. When the 3 picked cars + the one pinned track/segment exactly
+     match saved races, a small note near the prediction shows how many
+     times that exact situation came before and who won (with the tier
+     that winner held in a walk-forward replay of that race). Tested on
+     the saved data first: a past JACKPOT in the exact match does NOT
+     reliably repeat, so the note never changes the picks or the backup.
+     Pure helpers are unit-tested in scripts/test-lrp-v26.js.
    ========================================================================== */
 
 'use strict';
@@ -84,7 +92,7 @@
 /* Running version, shown on screen (header badge) so the user can see
    at a glance which deploy he is on — a cached old version is visible
    instead of silent. Bump on every deploy. */
-var APP_VERSION = 'v25';
+var APP_VERSION = 'v26';
 
 /* ---------------- Static game data (from the game screenshots) ------------ */
 
@@ -2180,6 +2188,7 @@ function togglePredictVehicle(name) {
   /* Changing the picks after a RUN invalidates that run's result. */
   invalidateRun();
   renderPredictVehicles();
+  renderHistoryNote();
   saveWizard();
 }
 
@@ -2218,6 +2227,7 @@ function renderPredictSeg(segNum) {
     renderPredictSeg(1); renderPredictSeg(2); renderPredictSeg(3);
     /* Changing the pin after a RUN invalidates that run's result. */
     invalidateRun();
+    renderHistoryNote();
     saveWizard();
   }, true);
 }
@@ -2237,6 +2247,7 @@ function resetPrediction() {
   wizard.feedback = null; wizard.feedbackSaved = false; wizard.feedbackSaving = false;
   setLiveLateNote('');
   renderPredictVehicles();
+  renderHistoryNote();
   renderPrediction();
   renderFeedback();
   showWizardStep(0);
@@ -2262,6 +2273,7 @@ function showWizardStep(n) {
     var stepEl = $(id);
     if (stepEl) stepEl.classList.toggle('hidden', i !== n);
   });
+  renderHistoryNote();
   saveWizard();
   window.scrollTo(0, 0);
 }
@@ -2272,36 +2284,97 @@ function showWizardStep(n) {
    ~2ms; no artificial delay is added. The result is snapshotted
    (wizard.lastRun): later renderPrediction() calls re-render the same
    run instead of silently changing the numbers when new data arrives. */
-/* Repeat-history note under a prediction result (display-only — it never
-   changes the prediction). Finds past saved races with the SAME segment
-   number + SAME track in that segment + the SAME 3 vehicles
-   (order-insensitive). The other two segments are ignored: the match is
-   about the one pinned segment the user actually saw. Returns '' when
-   nothing matches (no note is shown) or when no segment is pinned.
-   Otherwise e.g. "Seen before: 2 times — ATV won 1, Sports Car won 1".
-   Pure — unit-tested in Node. */
-function repeatHistoryNote(segNum, track, vehicles, raceList) {
-  if (!segNum || !track || track === UNKNOWN_TRACK) return '';
+/* History note near a prediction (lrp-v26, display-only — it NEVER
+   changes the prediction, the picks or the backup). Finds past saved
+   races with the SAME segment number + SAME track in that segment +
+   the SAME 3 vehicles (order-insensitive). The other two segments are
+   ignored: the match is about the one pinned segment the user actually
+   saw. Returns '' when nothing matches (no note is shown), when the
+   selection is incomplete, or when no segment is pinned. Otherwise
+   e.g. "History: same cars + Dirt + Segment 1 seen 2 times before —
+   winner: SUV (JACKPOT), Car (HIGH)".
+   The tier is the tier that winner held when that past race is
+   replayed walk-forward (history = races older than it, only this
+   segment pinned) — the same classification the Stats accuracy uses.
+   Walk-forward testing (10 Dec 2026) showed a past exact-match
+   JACKPOT does not reliably repeat, so this is information only.
+   raceList is newest-first, as the app holds it; at most the 3 most
+   recent winners are named so the note stays glanceable in the
+   35-second window. Pure — unit-tested in Node. */
+function repeatHistoryNote(segNum, track, vehicles, raceList, speedsMap) {
+  if (!segNum || segNum < 1 || segNum > 3) return '';
+  if (!track || track === UNKNOWN_TRACK || TRACKS.indexOf(track) === -1) return '';
   if (!Array.isArray(vehicles) || vehicles.length !== 3) return '';
   var wanted = vehicles.slice().sort();
-  var wins = {};
-  var times = 0;
-  (raceList || []).forEach(function (r) {
+  var list = raceList || [];
+  var matches = []; // { race, index } — newest first, as held
+  list.forEach(function (r, i) {
     if (!r || !Array.isArray(r.vehicles) || r.vehicles.length !== 3) return;
     if (!Array.isArray(r.tracks) || r.tracks.length !== 3) return;
     if (r.tracks[segNum - 1] !== track) return;
     var set = r.vehicles.slice().sort();
     if (set[0] !== wanted[0] || set[1] !== wanted[1] || set[2] !== wanted[2]) return;
-    times += 1;
-    wins[r.winner] = (wins[r.winner] || 0) + 1;
+    matches.push({ race: r, index: i });
   });
-  if (!times) return '';
-  var parts = Object.keys(wins).sort(function (a, b) {
-    return wins[b] - wins[a] || (a < b ? -1 : a > b ? 1 : 0);
-  }).map(function (w) {
-    return w + ' won ' + wins[w];
+  if (!matches.length) return '';
+  var shown = matches.slice(0, 3).map(function (m) {
+    var winner = m.race.winner || 'unknown winner';
+    var tier = '';
+    if (m.race.vehicles.indexOf(winner) !== -1) {
+      var hints = [0, 1, 2].map(function (i) {
+        return i === segNum - 1
+          ? { mode: 'pin', track: track, chance: 100 }
+          : { mode: 'unknown', track: null, chance: 50 };
+      });
+      try {
+        var res = computePrediction({
+          vehicles: m.race.vehicles,
+          seg1Hint: hints[0], seg2Hint: hints[1], seg3Hint: hints[2],
+          speeds: speedsMap || DEFAULT_SPEEDS,
+          races: list.slice(m.index + 1) // older races only — no leakage
+        });
+        var rank = rankOfWinner(res.ranked, winner);
+        if (rank) tier = ' (' + rankName(rank) + ')';
+      } catch (e) { /* tier is decoration — never break the note */ }
+    }
+    return winner + tier;
   });
-  return 'Seen before: ' + times + (times === 1 ? ' time' : ' times') + ' — ' + parts.join(', ');
+  var extra = matches.length - shown.length;
+  return 'History: same cars + ' + track + ' + Segment ' + segNum +
+    ' seen ' + matches.length + (matches.length === 1 ? ' time' : ' times') +
+    ' before — winner: ' + shown.join(', ') +
+    (extra > 0 ? ', +' + extra + ' more' : '');
+}
+
+/* History note for the CURRENT Predict selection (lrp-v26): '' unless
+   exactly 3 cars are picked AND one segment is pinned to a known track
+   AND that exact situation exists in the saved races. segStates is
+   [pred.seg1, pred.seg2, pred.seg3]. Pure — unit-tested in Node. */
+function selectionHistoryNote(vehicles, segStates, raceList, speedsMap) {
+  if (!Array.isArray(vehicles) || vehicles.length !== 3) return '';
+  var pinnedSeg = 0, pinnedTrack = null;
+  (segStates || []).forEach(function (s, i) {
+    if (!pinnedSeg && s && s.mode === 'pin' && s.track) {
+      pinnedSeg = i + 1; pinnedTrack = s.track;
+    }
+  });
+  if (!pinnedSeg) return '';
+  return repeatHistoryNote(pinnedSeg, pinnedTrack, vehicles, raceList, speedsMap);
+}
+
+/* Live history note on the pin step (lrp-v26): refreshes as the car /
+   track selection changes and hides itself when the selection is
+   incomplete, nothing matches, or the app is locked. Reads only the
+   races already loaded in the app — no network, no database. */
+function renderHistoryNote() {
+  if (typeof document === 'undefined') return;
+  var noteEl = $('historyNote');
+  if (!noteEl) return;
+  var note = predictionAllowed().ok
+    ? selectionHistoryNote(pred.vehicles, [pred.seg1, pred.seg2, pred.seg3], races, speeds)
+    : '';
+  noteEl.textContent = note;
+  noteEl.classList.toggle('hidden', !note);
 }
 
 /* HIGH / MID / JACKPOT — the three picks as the user and his friends
@@ -2509,7 +2582,7 @@ function runPrediction() {
     }),
     main: result.ranked[0].vehicle,
     result: result,
-    repeatNote: repeatHistoryNote(pinnedSeg, pinnedTrack, pred.vehicles, races),
+    repeatNote: repeatHistoryNote(pinnedSeg, pinnedTrack, pred.vehicles, races, speeds),
     /* Jackpot streak watch: replay the last 15 own bets and say whether
        JACKPOT won at all. Computed once at RUN time and frozen with the
        result — later saves never change it. */
@@ -2840,6 +2913,9 @@ function renderPrediction() {
   var panel = $('resultPanel');
   var line = $('assumedLine');
   line.textContent = '';
+  /* The live history note follows the loaded races too (cloud sync,
+     sign-in, a newly saved race) — refresh it with every re-render. */
+  renderHistoryNote();
 
   /* START screen: how much data every prediction analyses. */
   var sc = $('wizStartCount');
@@ -4211,6 +4287,7 @@ if (typeof module !== 'undefined' && module.exports) {
     historyBlendWeight: historyBlendWeight,
     buildFeedbackRace: buildFeedbackRace,
     repeatHistoryNote: repeatHistoryNote,
+    selectionHistoryNote: selectionHistoryNote,
     rankName: rankName,
     suggestionLine: suggestionLine,
     answerFeedback: answerFeedback,

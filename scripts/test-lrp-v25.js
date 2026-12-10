@@ -75,8 +75,8 @@ check('v25 (4b) correct admin email ahsantaha16@gmail.com kept',
   configText.indexOf('ahsantaha16@gmail.com') !== -1);
 
 // --- 5. Version bump ---
-check('v25 (5a) APP_VERSION is v25', /var APP_VERSION = 'v25';/.test(appText));
-check('v25 (5b) service worker cache is lrp-v25', /const CACHE = 'lrp-v25';/.test(swText));
+check('v25 (5a) APP_VERSION is v26 (bumped by lrp-v26)', /var APP_VERSION = 'v26';/.test(appText));
+check('v25 (5b) service worker cache is lrp-v26 (bumped by lrp-v26)', /const CACHE = 'lrp-v26';/.test(swText));
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
