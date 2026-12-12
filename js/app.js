@@ -92,7 +92,7 @@
 /* Running version, shown on screen (header badge) so the user can see
    at a glance which deploy he is on — a cached old version is visible
    instead of silent. Bump on every deploy. */
-var APP_VERSION = 'v26';
+var APP_VERSION = 'v27';
 
 /* ---------------- Static game data (from the game screenshots) ------------ */
 
@@ -337,9 +337,10 @@ function vehicleByName(name) {
   for (var i = 0; i < VEHICLES.length; i++) if (VEHICLES[i].name === name) return VEHICLES[i];
   return null;
 }
-function endOfCurrentMonth() {
-  var now = new Date();
-  return new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+/* Premium runs a full 30 days from activation (owner's rule, 12 Dec
+   2026) — NOT to the end of the calendar month. */
+function premiumExpiryDate(fromMs) {
+  return new Date((typeof fromMs === 'number' ? fromMs : Date.now()) + 30 * 24 * 60 * 60 * 1000);
 }
 function fmtDate(iso) {
   if (!iso) return '—';
@@ -365,6 +366,51 @@ function validateUsername(name) {
   if (v.length < 3 || v.length > 20) return { ok: false, reason: 'Username must be 3-20 characters.' };
   if (!/^[A-Za-z0-9_]+$/.test(v)) return { ok: false, reason: 'Username may only use letters, numbers and _.' };
   return { ok: true, value: v };
+}
+
+/* ---- Email-OTP login helpers (pure, unit-tested) -------------------------
+   Login is email + one-time code only (owner's order, 12 Dec 2026):
+   no username, no password. The user types an email, Supabase emails a
+   code, the user types the code and is signed in. New emails get an
+   account automatically (shouldCreateUser), and the existing
+   handle_new_user trigger creates their profiles row. */
+function normalizeEmailInput(value) {
+  return String(value || '').trim().toLowerCase();
+}
+function isValidEmailAddress(value) {
+  var em = normalizeEmailInput(value);
+  /* One @, something before it, a dot in the domain, no spaces. Kept
+     deliberately simple — Supabase does the real validation. */
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em);
+}
+/* A starter username from the email prefix, so a new OTP account shows
+   a recognisable name in the admin list. The signup trigger ignores it
+   safely if it is taken/invalid; the user can change it later. */
+function defaultUsernameFromEmail(value) {
+  var prefix = normalizeEmailInput(value).split('@')[0] || '';
+  var clean = prefix.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '').slice(0, 20);
+  return clean.length >= 3 ? clean : null;
+}
+/* Turn raw Supabase auth errors into plain, friendly instructions.
+   context: 'send' (requesting the code) or 'verify' (entering it). */
+function friendlyOtpError(message, context) {
+  var m = String(message || '');
+  if (/rate limit|too many|over_email_send_rate_limit/i.test(m)) {
+    return 'Too many code emails have been sent in the last hour, so the email service is pausing. Please wait a few minutes (up to an hour if you tried several times), then tap Resend code once. Do not keep tapping — that makes the wait longer.';
+  }
+  if (/invalid format|unable to validate|invalid email/i.test(m)) {
+    return 'That email address does not look right. Please check the spelling (for example name@gmail.com, with a dot, no spaces) and try again.';
+  }
+  if (/expired|otp_expired/i.test(m)) {
+    return 'That code has expired. Tap Resend code to get a fresh code, then enter the newest one.';
+  }
+  if (/invalid|incorrect|token/i.test(m) && context === 'verify') {
+    return 'That code is not correct. Please check the newest email we sent you and type the code exactly as shown, or tap Resend code for a new one.';
+  }
+  if (/network|fetch|failed to fetch/i.test(m)) {
+    return 'Could not reach the login server. Check your internet connection and try again.';
+  }
+  return m || 'Something went wrong. Please try again in a moment.';
 }
 
 /* The URL to send the user back to after an auth email link (confirmation
@@ -1002,13 +1048,15 @@ function initSupabase() {
        session was revoked elsewhere). */
   sb.auth.onAuthStateChange(function (event, session) {
     if (event === 'PASSWORD_RECOVERY') {
-      recoveryMode = true;
+      /* Login is email-code only now; a recovery link simply signs the
+         user in — there is no password to set. */
+      recoveryMode = false;
       if (session && session.user) currentUser = session.user;
       clearAuthHash();
       /* Refresh admin/subscription state so the first paint is correct,
          then show the set-new-password form. */
       checkAdmin().then(function () { return checkSubscription(); }).then(function () {
-        showTab('account');
+        showTab(appAccess().ok ? 'predict' : 'account');
         renderAccount();
         applyTabLocks();
         maybeSubscribeLiveBets();
@@ -1020,6 +1068,7 @@ function initSupabase() {
       recoveryMode = false;
       races = []; saveLocalRaces();
       resetPrediction(); // the run belonged to the signed-out user
+      showTab('account'); // email-code sign-in is the first screen
       renderAccount();
       renderPrediction();
       applyTabLocks();
@@ -2839,7 +2888,7 @@ function whatsappBuyUrl(username) {
    payment page. */
 function buyPremiumHtml(username) {
   return '<div class="buy-premium"><h3>Buy Premium — Rs 3,000</h3>' +
-    '<p>Message the owner on WhatsApp to buy premium. Premium lasts until the end of the calendar month.</p>' +
+    '<p>Message the owner on WhatsApp to buy premium. Premium lasts a full 30 days from activation.</p>' +
     '<p>WhatsApp: <b>' + whatsappDisplayNumber() + '</b></p>' +
     '<a class="btn btn-yellow btn-block buy-whatsapp-btn" href="' + whatsappBuyUrl(username) + '" target="_blank" rel="noopener">Contact on WhatsApp</a></div>';
 }
@@ -2852,7 +2901,7 @@ function lockedHtml(reason) {
   return '<div class="locked-panel"><h3>Premium required</h3>' +
     (reason === 'signin'
       ? '<p>Sign in from the Account tab to use this app.</p>'
-      : '<p>Free use ended on 24 Nov. Buy Premium (Rs 3,000) to keep using the app — premium lasts until the end of the calendar month.</p>' +
+      : '<p>Free use ended on 24 Nov. Buy Premium (Rs 3,000) to keep using the app — premium lasts a full 30 days from activation.</p>' +
         '<button class="btn btn-yellow buy-premium-btn">Buy Premium (Rs 3,000)</button>') +
     '<button class="btn btn-yellow goto-account-btn">Go to Account</button></div>';
 }
@@ -3648,9 +3697,11 @@ function renderAccount() {
   }
 
   if (!currentUser) {
-    /* Athera-style auth: centred card, Sign in / Sign up tabs,
-       labelled fields, show/hide password, inline errors. Same auth
-       rules as before (email + password min 6; username optional). */
+    /* Email-OTP login (owner's order, 12 Dec 2026): no username, no
+       password. Step 1: enter email -> "Send code". Step 2: enter the
+       code from the email -> signed in automatically. A new email gets
+       an account automatically; existing password accounts sign in with
+       the same email + code, keeping their profile, premium and races. */
     var wrap = el('div', 'auth-wrap');
     var brand = el('div', 'auth-brand');
     brand.innerHTML = '<div class="auth-logo">LUCKY <span>RACE</span></div>' +
@@ -3659,75 +3710,32 @@ function renderAccount() {
     wrap.appendChild(brand);
 
     var auth = el('div', 'auth-card');
-    var title = el('h1', 'auth-title', 'Sign in');
-    auth.appendChild(title);
-
-    var tabs = el('div', 'auth-tabs');
-    tabs.setAttribute('role', 'tablist');
-    var tabIn = el('button', 'auth-tab active', 'Sign in');
-    var tabUp = el('button', 'auth-tab', 'Sign up');
-    tabIn.type = 'button'; tabUp.type = 'button';
-    tabs.appendChild(tabIn); tabs.appendChild(tabUp);
-    auth.appendChild(tabs);
-
-    auth.appendChild(el('p', 'auth-note', isFreeWindowActive(CONFIG.FREE_UNTIL, Date.now())
-      ? 'Free to use until 24 Nov 2026, 23:59 PKT. After that, predictions need an active subscription (Rs 3,000).'
-      : 'Predictions need an account with an active subscription (Rs 3,000).'));
-
-    /* Username — sign-up only */
-    var userBlock = el('div', 'auth-field-block');
-    userBlock.style.display = 'none';
-    var userLabel = el('label', 'auth-label', 'Username');
-    userLabel.appendChild(el('span', 'auth-hint', 'optional'));
-    var userField = el('input', 'auth-input'); userField.type = 'text'; userField.placeholder = 'yourname'; userField.id = 'authUsername'; userField.maxLength = 20; userField.autocomplete = 'username';
-    userBlock.appendChild(userLabel); userBlock.appendChild(userField);
-    auth.appendChild(userBlock);
+    auth.appendChild(el('h1', 'auth-title', 'Sign in with your email'));
+    auth.appendChild(el('p', 'auth-note',
+      'No password needed. Enter your email and we will send you a one-time code. ' +
+      'Type the code here and you are signed in. ' +
+      (isFreeWindowActive(CONFIG.FREE_UNTIL, Date.now())
+        ? 'Free to use until 24 Nov 2026, 23:59 PKT. After that, predictions need an active subscription (Rs 3,000 for 30 days).'
+        : 'Predictions need an account with an active subscription (Rs 3,000 for 30 days).')));
 
     /* Email */
     var emailBlock = el('div', 'auth-field-block');
     emailBlock.appendChild(el('label', 'auth-label', 'Email'));
-    var email = el('input', 'auth-input'); email.type = 'email'; email.placeholder = 'you@example.com'; email.id = 'authEmail'; email.autocomplete = 'email';
+    var email = el('input', 'auth-input'); email.type = 'email'; email.placeholder = 'you@example.com'; email.id = 'authEmail'; email.autocomplete = 'email'; email.inputMode = 'email';
     var emailErr = el('span', 'auth-field-error'); emailErr.style.display = 'none';
     emailBlock.appendChild(email); emailBlock.appendChild(emailErr);
     auth.appendChild(emailBlock);
 
-    /* Password + show/hide */
-    var passBlock = el('div', 'auth-field-block');
-    var passLabel = el('label', 'auth-label', 'Password');
-    var passHint = el('span', 'auth-hint', 'At least 6 characters');
-    passHint.style.display = 'none';
-    passLabel.appendChild(passHint);
-    var passWrap = el('span', 'auth-field-wrap');
-    var pass = el('input', 'auth-input'); pass.type = 'password'; pass.placeholder = '••••••••'; pass.id = 'authPass'; pass.autocomplete = 'current-password';
-    var showBtn = el('button', 'auth-show', 'Show'); showBtn.type = 'button';
-    showBtn.addEventListener('click', function () {
-      var show = pass.type === 'password';
-      pass.type = show ? 'text' : 'password';
-      showBtn.textContent = show ? 'Hide' : 'Show';
-    });
-    passWrap.appendChild(pass); passWrap.appendChild(showBtn);
-    var passErr = el('span', 'auth-field-error'); passErr.style.display = 'none';
-    passBlock.appendChild(passLabel); passBlock.appendChild(passWrap); passBlock.appendChild(passErr);
-    auth.appendChild(passBlock);
+    /* One-time code — revealed after the code is sent */
+    var codeBlock = el('div', 'auth-field-block');
+    codeBlock.style.display = 'none';
+    codeBlock.appendChild(el('label', 'auth-label', 'Code from your email'));
+    var code = el('input', 'auth-input'); code.type = 'text'; code.placeholder = '123456'; code.id = 'authCode';
+    code.autocomplete = 'one-time-code'; code.inputMode = 'numeric'; code.maxLength = 10;
+    var codeErr = el('span', 'auth-field-error'); codeErr.style.display = 'none';
+    codeBlock.appendChild(code); codeBlock.appendChild(codeErr);
+    auth.appendChild(codeBlock);
 
-    /* Confirm password — sign-up only */
-    var confBlock = el('div', 'auth-field-block');
-    confBlock.style.display = 'none';
-    confBlock.appendChild(el('label', 'auth-label', 'Confirm password'));
-    var confWrap = el('span', 'auth-field-wrap');
-    var conf = el('input', 'auth-input'); conf.type = 'password'; conf.placeholder = '••••••••'; conf.autocomplete = 'new-password';
-    var showConf = el('button', 'auth-show', 'Show'); showConf.type = 'button';
-    showConf.addEventListener('click', function () {
-      var show = conf.type === 'password';
-      conf.type = show ? 'text' : 'password';
-      showConf.textContent = show ? 'Hide' : 'Show';
-    });
-    confWrap.appendChild(conf); confWrap.appendChild(showConf);
-    var confErr = el('span', 'auth-field-error'); confErr.style.display = 'none';
-    confBlock.appendChild(confWrap); confBlock.appendChild(confErr);
-    auth.appendChild(confBlock);
-
-    /* Error / info boxes (Athera-style tinted boxes) */
     var errBox = el('p', 'auth-error'); errBox.style.display = 'none';
     var infoBox = el('p', 'auth-info'); infoBox.style.display = 'none';
     auth.appendChild(errBox); auth.appendChild(infoBox);
@@ -3735,157 +3743,124 @@ function renderAccount() {
     function setInfo(text) { infoBox.textContent = text || ''; infoBox.style.display = text ? '' : 'none'; if (text) errBox.style.display = 'none'; }
     function setFieldErr(node, text) { node.textContent = text || ''; node.style.display = text ? '' : 'none'; }
 
-    var submitBtn = el('button', 'btn btn-yellow btn-block', 'Sign in');
-    var forgotBtn = el('button', 'auth-secondary', 'Forgot password?');
-    auth.appendChild(submitBtn); auth.appendChild(forgotBtn);
+    var sendBtn = el('button', 'btn btn-yellow btn-block', 'Send code');
+    var verifyBtn = el('button', 'btn btn-yellow btn-block', 'Verify code & sign in');
+    verifyBtn.style.display = 'none';
+    var resendBtn = el('button', 'auth-secondary', 'Resend code');
+    resendBtn.style.display = 'none';
+    var changeBtn = el('button', 'auth-secondary', 'Use a different email');
+    changeBtn.style.display = 'none';
+    auth.appendChild(sendBtn); auth.appendChild(verifyBtn);
+    auth.appendChild(resendBtn); auth.appendChild(changeBtn);
 
-    var mode = 'sign-in';
-    function setMode(m) {
-      mode = m;
-      title.textContent = m === 'sign-up' ? 'Create your account' : 'Sign in';
-      tabIn.classList.toggle('active', m === 'sign-in');
-      tabUp.classList.toggle('active', m === 'sign-up');
-      userBlock.style.display = m === 'sign-up' ? '' : 'none';
-      confBlock.style.display = m === 'sign-up' ? '' : 'none';
-      passHint.style.display = m === 'sign-up' ? '' : 'none';
-      pass.autocomplete = m === 'sign-up' ? 'new-password' : 'current-password';
-      submitBtn.textContent = m === 'sign-up' ? 'Create account' : 'Sign in';
-      forgotBtn.style.display = m === 'sign-in' ? '' : 'none';
-      setErr(''); setInfo('');
-      setFieldErr(emailErr, ''); setFieldErr(passErr, ''); setFieldErr(confErr, '');
+    var sentTo = null;      // email the current code was sent to
+    var cooldownTimer = null;
+    function setBusy(busy) {
+      sendBtn.disabled = busy; verifyBtn.disabled = busy; changeBtn.disabled = busy;
+      if (!cooldownTimer) resendBtn.disabled = busy;
     }
-    tabIn.addEventListener('click', function () { setMode('sign-in'); });
-    tabUp.addEventListener('click', function () { setMode('sign-up'); });
-
-    function setBusy(busy) { submitBtn.disabled = busy; forgotBtn.disabled = busy; tabIn.disabled = busy; tabUp.disabled = busy; }
-
+    /* Resend cooldown protects the strict free email limit: one code
+       email per minute at most from this screen. */
+    function startCooldown(seconds) {
+      var left = seconds;
+      resendBtn.disabled = true;
+      resendBtn.textContent = 'Resend code (' + left + 's)';
+      clearInterval(cooldownTimer);
+      cooldownTimer = setInterval(function () {
+        left--;
+        if (left <= 0) {
+          clearInterval(cooldownTimer); cooldownTimer = null;
+          resendBtn.disabled = false;
+          resendBtn.textContent = 'Resend code';
+        } else {
+          resendBtn.textContent = 'Resend code (' + left + 's)';
+        }
+      }, 1000);
+    }
     function validEmail() {
-      var em = email.value.trim();
-      if (!em || em.indexOf('@') === -1) { setFieldErr(emailErr, 'Enter a valid email address.'); return null; }
+      var em = normalizeEmailInput(email.value);
+      if (!isValidEmailAddress(em)) {
+        setFieldErr(emailErr, 'Enter a valid email address, for example name@gmail.com.');
+        return null;
+      }
       setFieldErr(emailErr, '');
       return em;
     }
-    function validPass() {
-      if (!pass.value || pass.value.length < 6) { setFieldErr(passErr, 'Password must be at least 6 characters.'); return false; }
-      setFieldErr(passErr, '');
-      return true;
-    }
 
-    submitBtn.addEventListener('click', async function () {
+    async function sendCode() {
       var em = validEmail();
-      if (!em || !validPass()) return;
-      if (mode === 'sign-up') {
-        if (!conf.value || pass.value !== conf.value) { setFieldErr(confErr, 'Those passwords do not match.'); return; }
-        setFieldErr(confErr, '');
-        var uname = userField.value.trim();
-        var meta = {};
-        if (uname) {
-          var check = validateUsername(uname);
-          if (!check.ok) { setErr(check.reason); return; }
-          meta.username = check.value;
-        }
-        setErr(''); setInfo(''); setBusy(true);
-        var upRes = await sb.auth.signUp({
-          email: em, password: pass.value,
-          options: { data: meta, emailRedirectTo: authRedirectUrl() }
-        });
-        setBusy(false);
-        if (upRes.error) { setErr(upRes.error.message); toast(upRes.error.message); return; }
-        setInfo('Account created. Check your email for the confirmation link, then sign in — the link opens this app and signs you in. If no email arrives, wait a little before trying again (only a few account emails can be sent per hour).');
-        toast('Account created — check your email.');
-        await afterAuth();
-        return;
-      }
+      if (!em) return;
       setErr(''); setInfo(''); setBusy(true);
-      var res = await sb.auth.signInWithPassword({ email: em, password: pass.value });
+      var meta = {};
+      var starterName = defaultUsernameFromEmail(em);
+      if (starterName) meta.username = starterName;
+      var res = await sb.auth.signInWithOtp({
+        email: em,
+        options: { shouldCreateUser: true, emailRedirectTo: authRedirectUrl(), data: meta }
+      });
       setBusy(false);
       if (res.error) {
-        var hint = /invalid login/i.test(res.error.message)
-          ? 'Wrong email or password — or the account is not confirmed yet. Check your inbox for the confirmation link, then try again.'
-          : res.error.message;
-        setErr(hint);
-        toast(res.error.message);
+        var friendly = friendlyOtpError(res.error.message, 'send');
+        setErr(friendly);
+        toast('Could not send the code. Please read the message on screen.');
+        return;
+      }
+      sentTo = em;
+      email.disabled = true;
+      sendBtn.style.display = 'none';
+      codeBlock.style.display = '';
+      verifyBtn.style.display = '';
+      resendBtn.style.display = '';
+      changeBtn.style.display = '';
+      setInfo('We sent a code to ' + em + '. Check your inbox (and spam folder), type the code above, then tap "Verify code & sign in". The email may also contain a sign-in link — tapping that link signs you in too.');
+      toast('Code sent — check your email.');
+      startCooldown(60);
+      code.focus();
+    }
+
+    async function verifyCode() {
+      var token = code.value.replace(/\s+/g, '');
+      if (!/^\d{6,10}$/.test(token)) {
+        setFieldErr(codeErr, 'Enter the numeric code from your email.');
+        return;
+      }
+      setFieldErr(codeErr, '');
+      if (!sentTo) { setErr('Please send a code to your email first.'); return; }
+      setErr(''); setInfo(''); setBusy(true);
+      var res = await sb.auth.verifyOtp({ email: sentTo, token: token, type: 'email' });
+      setBusy(false);
+      if (res.error) {
+        setErr(friendlyOtpError(res.error.message, 'verify'));
         return;
       }
       authLinkError = null;
+      toast('Signed in. Welcome!');
       await afterAuth();
-    });
+      if (appAccess().ok) showTab('predict');
+    }
 
-    forgotBtn.addEventListener('click', async function () {
-      var em = validEmail();
-      if (!em) { setErr('Enter your email above first, then tap "Forgot password?".'); return; }
-      setErr(''); setInfo(''); setBusy(true);
-      var res = await sb.auth.resetPasswordForEmail(em, { redirectTo: authRedirectUrl() });
-      setBusy(false);
-      if (res.error) { setErr(res.error.message); toast(res.error.message); return; }
-      setInfo('Reset link sent to ' + em + ' — check your inbox (and spam). The link signs you in and lets you set a new password. Only a few account emails can be sent per hour, so if you requested links recently, wait a bit before trying again.');
-      toast('Reset link sent — check your email.');
+    sendBtn.addEventListener('click', sendCode);
+    resendBtn.addEventListener('click', sendCode);
+    verifyBtn.addEventListener('click', verifyCode);
+    changeBtn.addEventListener('click', function () {
+      sentTo = null;
+      email.disabled = false;
+      code.value = '';
+      codeBlock.style.display = 'none';
+      verifyBtn.style.display = 'none';
+      resendBtn.style.display = 'none';
+      changeBtn.style.display = 'none';
+      sendBtn.style.display = '';
+      setErr(''); setInfo('');
+      email.focus();
     });
+    email.addEventListener('keydown', function (e) { if (e.key === 'Enter') sendCode(); });
+    code.addEventListener('keydown', function (e) { if (e.key === 'Enter') verifyCode(); });
 
     wrap.appendChild(auth);
     wrap.appendChild(el('p', 'auth-footer', 'Created by Taha Ahsan'));
     box.appendChild(wrap);
     return;
-  }
-
-  /* Set-new-password form: shown when the user arrived from a password-
-     recovery email link (PASSWORD_RECOVERY session). Same Athera-style
-     card as the sign-in form. */
-  if (recoveryMode) {
-    var recWrap = el('div', 'auth-wrap');
-    var recBrand = el('div', 'auth-brand');
-    recBrand.innerHTML = '<div class="auth-logo">LUCKY <span>RACE</span></div>' +
-      '<div class="auth-name">Lucky Race Predictor</div>' +
-      '<p class="auth-sub">Smart picks from your saved races</p>';
-    recWrap.appendChild(recBrand);
-    var rec = el('div', 'auth-card');
-    rec.appendChild(el('h1', 'auth-title', 'Set a new password'));
-    rec.appendChild(el('p', 'auth-note', 'You arrived from a password-reset link. Choose a new password below — you stay signed in.'));
-    var recPassBlock = el('div', 'auth-field-block');
-    recPassBlock.appendChild(el('label', 'auth-label', 'New password'));
-    var recPassWrap = el('span', 'auth-field-wrap');
-    var recPass = el('input', 'auth-input'); recPass.type = 'password'; recPass.placeholder = '••••••••';
-    var recShow = el('button', 'auth-show', 'Show'); recShow.type = 'button';
-    recShow.addEventListener('click', function () {
-      var s = recPass.type === 'password';
-      recPass.type = s ? 'text' : 'password';
-      recShow.textContent = s ? 'Hide' : 'Show';
-    });
-    recPassWrap.appendChild(recPass); recPassWrap.appendChild(recShow);
-    recPassBlock.appendChild(recPassWrap);
-    rec.appendChild(recPassBlock);
-    var recPass2Block = el('div', 'auth-field-block');
-    recPass2Block.appendChild(el('label', 'auth-label', 'Repeat new password'));
-    var recPass2Wrap = el('span', 'auth-field-wrap');
-    var recPass2 = el('input', 'auth-input'); recPass2.type = 'password'; recPass2.placeholder = '••••••••';
-    var recShow2 = el('button', 'auth-show', 'Show'); recShow2.type = 'button';
-    recShow2.addEventListener('click', function () {
-      var s = recPass2.type === 'password';
-      recPass2.type = s ? 'text' : 'password';
-      recShow2.textContent = s ? 'Hide' : 'Show';
-    });
-    recPass2Wrap.appendChild(recPass2); recPass2Wrap.appendChild(recShow2);
-    recPass2Block.appendChild(recPass2Wrap);
-    rec.appendChild(recPass2Block);
-    var recMsg = el('p', 'auth-error'); recMsg.style.display = 'none';
-    rec.appendChild(recMsg);
-    var recBtn = el('button', 'btn btn-yellow btn-block', 'Set new password');
-    recBtn.addEventListener('click', async function () {
-      if (!recPass.value || recPass.value.length < 6) { recMsg.textContent = 'Password must be at least 6 characters.'; recMsg.style.display = ''; return; }
-      if (recPass.value !== recPass2.value) { recMsg.textContent = 'The two passwords do not match.'; recMsg.style.display = ''; return; }
-      recBtn.disabled = true;
-      var recRes = await sb.auth.updateUser({ password: recPass.value });
-      recBtn.disabled = false;
-      if (recRes.error) { recMsg.textContent = recRes.error.message; recMsg.style.display = ''; toast(recRes.error.message); return; }
-      recoveryMode = false;
-      clearAuthHash();
-      toast('Password set. You are signed in.');
-      await afterAuth();
-    });
-    rec.appendChild(recBtn);
-    recWrap.appendChild(rec);
-    recWrap.appendChild(el('p', 'auth-footer', 'Created by Taha Ahsan'));
-    box.appendChild(recWrap);
   }
 
   /* Owner profile: a distinct card at the top of the Account tab for the
@@ -3908,7 +3883,7 @@ function renderAccount() {
   subLine.appendChild(el('span', subActive ? 'sub-active' : (isAdmin ? 'sub-active' : 'sub-expired'),
     subActive ? 'Active until ' + fmtDate(subExpiresAt)
       : (isAdmin ? 'Owner — permanent access, no subscription needed'
-        : 'Expired / none — subscriptions end at the end of each calendar month.')));
+        : 'Expired / none — premium runs a full 30 days from activation.')));
   status.appendChild(subLine);
   /* Free-use window + Buy Premium (WhatsApp). Non-premium users see the
      free window while it lasts ("Free use until 24 Nov") and the premium
@@ -3986,29 +3961,6 @@ function renderAccount() {
   unameCard.appendChild(unameInput); unameCard.appendChild(unameBtn); unameCard.appendChild(unameMsg);
   box.appendChild(unameCard);
 
-  /* Change password while signed in — this is how the owner sets a
-     password after arriving from a confirmation-link session. */
-  var pwCard = el('div', 'acct-card');
-  pwCard.appendChild(el('h3', null, 'Change password'));
-  pwCard.appendChild(el('p', null, 'Set a new password for this account. You stay signed in.'));
-  var pwNew = el('input', 'field'); pwNew.type = 'password'; pwNew.placeholder = 'New password (min 6 characters)';
-  var pwNew2 = el('input', 'field'); pwNew2.type = 'password'; pwNew2.placeholder = 'Repeat new password';
-  var pwMsg = el('p', 'help-text'); pwMsg.style.display = 'none';
-  var pwBtn = el('button', 'btn btn-yellow btn-block', 'Change password');
-  pwBtn.addEventListener('click', async function () {
-    if (!pwNew.value || pwNew.value.length < 6) { pwMsg.textContent = 'Password must be at least 6 characters.'; pwMsg.style.display = ''; return; }
-    if (pwNew.value !== pwNew2.value) { pwMsg.textContent = 'The two passwords do not match.'; pwMsg.style.display = ''; return; }
-    pwBtn.disabled = true;
-    var pwRes = await sb.auth.updateUser({ password: pwNew.value });
-    pwBtn.disabled = false;
-    if (pwRes.error) { pwMsg.textContent = pwRes.error.message; pwMsg.style.display = ''; toast(pwRes.error.message); return; }
-    pwNew.value = ''; pwNew2.value = '';
-    toast('Password changed.');
-    pwMsg.textContent = 'Password changed. Use the new password next time you sign in.'; pwMsg.style.display = '';
-  });
-  pwCard.appendChild(pwNew); pwCard.appendChild(pwNew2); pwCard.appendChild(pwBtn); pwCard.appendChild(pwMsg);
-  box.appendChild(pwCard);
-
   if (isAdmin) renderAdminPanel(box);
 }
 
@@ -4027,12 +3979,12 @@ function adminUserRow(u, subByUser) {
   grantBtn.addEventListener('click', async function () {
     var res = await sb.from('subscriptions').upsert({
       user_id: u.id,
-      expires_at: endOfCurrentMonth().toISOString(),
+      expires_at: premiumExpiryDate().toISOString(),
       status: 'active',
       granted_by: currentUser.id
     }, { onConflict: 'user_id' });
     if (res.error) { toast('Grant failed: ' + res.error.message); return; }
-    toast('Premium granted to ' + u.email + '.');
+    toast('Premium granted to ' + u.email + ' for 30 days.');
     renderAccount();
   });
   var revokeBtn = el('button', 'btn btn-ghost', 'Revoke premium');
@@ -4049,7 +4001,7 @@ function adminUserRow(u, subByUser) {
 
 async function renderAdminPanel(box) {
   var card = el('div', 'acct-card');
-  card.innerHTML = '<h3>Grant premium — users &amp; subscriptions</h3><p>Grant premium to any user from your own account. A grant lasts until the end of the current calendar month. Revoking blocks the whole app for that user immediately.</p><p class="help-text">Loading users…</p>';
+  card.innerHTML = '<h3>Grant premium — users &amp; subscriptions</h3><p>Grant premium to any user from your own account. A grant lasts a full 30 days from the moment you grant it. Revoking blocks the whole app for that user immediately.</p><p class="help-text">Loading users…</p>';
   box.appendChild(card);
   try {
     var profs = await sb.from('profiles').select('id, email, username, is_admin').order('email');
@@ -4062,7 +4014,7 @@ async function renderAdminPanel(box) {
       }
     });
     var users = profs.data || [];
-    card.innerHTML = '<h3>Grant premium — users &amp; subscriptions</h3><p>Grant premium to any user from your own account. A grant lasts until the end of the current calendar month. Revoking blocks the whole app for that user immediately.</p>' +
+    card.innerHTML = '<h3>Grant premium — users &amp; subscriptions</h3><p>Grant premium to any user from your own account. A grant lasts a full 30 days from the moment you grant it. Revoking blocks the whole app for that user immediately.</p>' +
       '<p class="help-text">Total registered users: ' + users.length + '</p>';
     /* Find one user by exact email OR exact username (case-insensitive)
        and grant/revoke for just that user — no need to scroll the list. */
@@ -4223,6 +4175,9 @@ function init() {
   // Supabase mode: restore session, then sync races.
   (async function () {
     await refreshSession();
+    /* Signed out on a configured site: the email-code sign-in is the
+       first thing the user sees when the software opens. */
+    if (SUPABASE_CONFIGURED && !currentUser) showTab('account');
     /* The login service may have left an access token in the URL hash
        (confirmation/recovery link) — the session is stored now, so drop
        the hash before it can be copied or logged. */
@@ -4348,6 +4303,11 @@ if (typeof module !== 'undefined' && module.exports) {
     whatsappBuyUrl: whatsappBuyUrl,
     buyPremiumHtml: buyPremiumHtml,
     validateUsername: validateUsername,
+    normalizeEmailInput: normalizeEmailInput,
+    isValidEmailAddress: isValidEmailAddress,
+    defaultUsernameFromEmail: defaultUsernameFromEmail,
+    friendlyOtpError: friendlyOtpError,
+    premiumExpiryDate: premiumExpiryDate,
     lockedHtml: lockedHtml
   };
 }

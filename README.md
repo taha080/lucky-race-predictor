@@ -27,10 +27,9 @@ speed table live in `localStorage` and predictions work with no account.
   appear when you tap RUN — the whole START-to-RUN path is a few taps,
   well inside the 35-second betting timer (shown on every step). There
   is no odds step: odds only track how people bet, so they do not feed
-  the prediction. Under the result, **feedback** asks "Which pick won?" with three
-  buttons — **HIGH won**, **MID won**, **JACKPOT won**. Tapping one
-  saves the race with that pick as the winner, so the model learns
-  from the actual result. The
+  the prediction. Under the result, **feedback** asks "Was this
+  prediction right?" — Correct saves the race with the HIGH pick as
+  winner, Wrong asks which vehicle actually won and saves that. The
   last run stays on screen (even across reloads) so feedback can be
   given after the race finishes. A 35-second betting timer is included
   as a visual aid.
@@ -42,7 +41,8 @@ speed table live in `localStorage` and predictions work with no account.
   track frequency per segment, CSV export + import.
 - **Speed Table tab** — the full 9×6 speed table, every value editable,
   with reset to the game defaults.
-- **Account tab** — email/password sign-up & sign-in (Supabase Auth),
+- **Account tab** — email one-time-code sign-in (Supabase Auth OTP;
+  no username, no password),
   subscription status, and an admin panel to grant / revoke subscriptions.
 
 ## The game (data from the in-game screenshots)
@@ -184,7 +184,17 @@ keeps growing.
 
 ## Subscriptions (Premium)
 
-- Users sign up with email + password (Supabase Auth).
+- **Login is email + one-time code only (lrp-v27, 12 Dec 2026):** the
+  app opens on the email screen; the user enters an email, Supabase
+  emails a code, the user types the code and is signed in. A new email
+  gets an account automatically (`signInWithOtp`, `shouldCreateUser`),
+  the `handle_new_user` trigger creates the `profiles` row (starter
+  username from the email prefix), and the race auto-copy trigger runs
+  as before. Existing password accounts sign in with the same email +
+  code and keep their profile, premium and races. The owner activates
+  premium on the customer's email (admin panel search, or SQL:
+  insert into `subscriptions` with `expires_at = now() + interval
+  '30 days'` — the grant INSERT auto-copies the owner's races).
 - **Free-use window (21-24 Nov 2026):** every signed-in user can use
   the app free until **24 Nov 2026, 23:59 PKT** (`FREE_UNTIL` in
   `js/config.js`, `2026-11-24T18:59:59.000Z` UTC). After the cutoff,
@@ -206,9 +216,11 @@ keeps growing.
   Predictor Premium (Rs 3,000)." plus "My username is \<username\>." when
   the user has a username). The owner then grants premium from his
   account. The button is never dead and never goes to a payment page.
-- A subscription is a row in `subscriptions` with `expires_at`. **Every
-  subscription automatically expires at the end of the calendar month**
-  (the app checks `expires_at < now` on each use).
+  Premium is Rs 3,000 for 30 days.
+- A subscription is a row in `subscriptions` with `expires_at`.
+  **Premium runs a full 30 days from activation** (owner's rule,
+  12 Dec 2026 — not to the end of the calendar month; the admin Grant
+  button sets `expires_at` to now + 30 days).
 - **Owner (admin) access is permanent:** admins (email in `js/config.js`
   `ADMIN_EMAILS` **or** `profiles.is_admin = true` in the database)
   bypass every subscription check entirely — the owner never needs a
@@ -220,14 +232,20 @@ keeps growing.
   for that user immediately. The admin panel also has a **Find user**
   search (exact email **or** username) and shows the total number of
   registered users.
-- **Usernames (optional):** a user can pick a username (3-20 letters,
-  numbers or `_`, unique ignoring case) at sign-up or later from the
-  Account tab. The owner can grant premium by username or by email.
-- **Passwords:** a signed-in user can set/change their password from the
-  Account tab ("Change password"). A logged-out user can use "Forgot
-  password?" on the sign-in form — a reset link is emailed, and clicking
-  it opens a "Set a new password" form in the app. Expired or already-used
-  links show a clear message instead of silently failing.
+- **Usernames (optional):** a starter username is taken from the email
+  prefix at first sign-in; the user can change it later from the
+  Account tab (3-20 letters, numbers or `_`, unique ignoring case).
+  The owner can grant premium by email or by username.
+- **Email delivery — REQUIRED dashboard setup for codes:** Supabase's
+  built-in email service sends at most ~2 account emails per hour,
+  which caused a paying customer's sign-up to fail on 12 Dec 2026
+  ("email rate limit exceeded"). For reliable OTP codes the owner must
+  (1) add `{{ .Token }}` to the Magic Link and Confirm signup email
+  templates (Authentication -> Emails -> Templates) so the email shows
+  the numeric code, and (2) enable custom SMTP (Authentication ->
+  Emails -> SMTP Settings) with a free provider such as Resend or
+  Brevo. The app code is ready for both; no code change is needed when
+  SMTP is switched on.
 - **No limit on accounts:** anyone can create an account, unlimited.
   (Supabase's free email service sends at most 2 account emails per hour
   — that limit is on *emails*, not on accounts. If confirmation/reset
