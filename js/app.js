@@ -92,7 +92,7 @@
 /* Running version, shown on screen (header badge) so the user can see
    at a glance which deploy he is on — a cached old version is visible
    instead of silent. Bump on every deploy. */
-var APP_VERSION = 'v27';
+var APP_VERSION = 'v28';
 
 /* ---------------- Static game data (from the game screenshots) ------------ */
 

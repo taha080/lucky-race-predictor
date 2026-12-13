@@ -56,7 +56,7 @@ check('flow: no password sign-in left', src.indexOf('signInWithPassword') === -1
 check('flow: no password sign-up left', src.indexOf('auth.signUp') === -1);
 check('flow: no forgot-password left', src.indexOf('resetPasswordForEmail') === -1);
 check('flow: Send code button exists', src.indexOf("'Send code'") !== -1);
-check('flow: version is v27', app.APP_VERSION === 'v27');
+check('flow: version is v28', app.APP_VERSION === 'v28');
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
